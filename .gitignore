@@ -1,0 +1,37 @@
+# JavaScript dependencies
+node_modules/
+**/node_modules/
+
+# Generated frontend, native builds, and release archives
+dist/
+**/dist/
+build/
+**/build/
+target/
+**/target/
+release-out/
+coverage/
+
+# Local AI Studio artifacts and developer state
+.aistudio/
+.playwright-cli/
+
+# Local environment values and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+credentials.json
+secrets.json
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+*.log
+.idea/
+.vscode/

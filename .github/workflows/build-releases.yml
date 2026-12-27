@@ -1,0 +1,151 @@
+name: Build NOVA Launcher releases
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }} packages and install check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            rust: x86_64-unknown-linux-gnu
+            deb_arch: amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            rust: aarch64-unknown-linux-gnu
+            deb_arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust }}
+      - name: Install Tauri build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev xvfb
+      - run: npm ci
+      - name: Build Debian and AppImage
+        run: npx tauri build --target ${{ matrix.rust }} --bundles deb,appimage
+      - name: Create named package artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$VERSION" == "$GITHUB_REF_NAME" || -z "$VERSION" ]]; then VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version"); fi
+          mkdir -p release-out/linux
+          cp src-tauri/target/${{ matrix.rust }}/release/bundle/deb/*.deb "release-out/linux/nova-launcher_${VERSION}_${{ matrix.deb_arch }}.deb"
+          APPIMAGE=$(find src-tauri/target/${{ matrix.rust }}/release/bundle/appimage -name '*.AppImage' -print -quit)
+          cp "$APPIMAGE" release-out/linux/NovaLauncher.AppImage
+          cp public/assets/aistudio/image_a206e38f.png release-out/linux/nova-launcher.png
+          cp install.sh uninstall.sh release-out/linux/
+          cp -R scripts release-out/linux/
+          chmod +x release-out/linux/install.sh release-out/linux/uninstall.sh release-out/linux/scripts/linux-*.sh
+          (cd release-out/linux && zip -r "../nova-launcher-linux-${{ matrix.arch }}.zip" .)
+      - name: Test Debian install, launch, and uninstall
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEB=$(find release-out/linux -name '*.deb' -print -quit)
+          sudo apt-get install -y "./$DEB"
+          BIN=$(command -v nova-launcher)
+          xvfb-run -a timeout 15s "$BIN" || code=$?
+          test "${code:-0}" = 124 -o "${code:-0}" = 0
+          sudo apt-get remove -y nova-launcher
+          ! dpkg -s nova-launcher >/dev/null 2>&1
+      - name: Test ZIP install, launch, and uninstall
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/portable-test"
+          unzip -q "release-out/nova-launcher-linux-${{ matrix.arch }}.zip" -d "$RUNNER_TEMP/portable-test"
+          HOME="$RUNNER_TEMP/test-home" bash "$RUNNER_TEMP/portable-test/install.sh"
+          code=0; xvfb-run -a timeout 15s "$RUNNER_TEMP/test-home/.local/bin/nova-launcher" || code=$?
+          test "$code" = 124 -o "$code" = 0
+          HOME="$RUNNER_TEMP/test-home" bash "$RUNNER_TEMP/portable-test/uninstall.sh"
+          test ! -e "$RUNNER_TEMP/test-home/.local/opt/nova-launcher"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: release-out/*
+
+  windows:
+    name: Windows packages and install check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - name: Build NSIS installer
+        run: npx tauri build --bundles nsis
+      - name: Stage named installer and portable ZIP
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force release-out/windows | Out-Null
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Copy-Item $setup.FullName "release-out/windows/NovaLauncher-Setup.exe"
+          New-Item -ItemType Directory -Force release-out/stage | Out-Null
+          Copy-Item src-tauri/target/release/nova-launcher.exe release-out/stage/NovaLauncher.exe
+          Copy-Item Install.bat,Uninstall.bat release-out/stage/
+          New-Item -ItemType Directory -Force release-out/stage/scripts | Out-Null
+          Copy-Item scripts/windows-* release-out/stage/scripts/
+          Compress-Archive -Path release-out/stage/* -DestinationPath release-out/windows/NovaLauncher-windows.zip
+      - name: Test NSIS install, launch, and uninstall
+        shell: pwsh
+        run: |
+          $setup = Resolve-Path release-out/windows/NovaLauncher-Setup.exe
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\NOVA Launcher\NovaLauncher.exe'
+          if (!(Test-Path $exe)) { throw 'NSIS install did not create the executable' }
+          $p = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 5
+          if ($p.HasExited -and $p.ExitCode -ne 0) { throw "App exited with $($p.ExitCode)" }
+          if (!$p.HasExited) { Stop-Process -Id $p.Id }
+          $uninstaller = Join-Path (Split-Path $exe) 'Uninstall.bat'
+          cmd /c $uninstaller
+          if (Test-Path $exe) { throw 'NSIS uninstall left application files behind' }
+      - name: Test portable ZIP install, launch, and uninstall
+        shell: pwsh
+        run: |
+          Expand-Archive release-out/windows/NovaLauncher-windows.zip "$env:RUNNER_TEMP\nova-zip"
+          Push-Location "$env:RUNNER_TEMP\nova-zip"
+          cmd /c Install.bat
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\NOVA Launcher\NovaLauncher.exe'
+          if (!(Test-Path $exe)) { throw 'ZIP install did not create the executable' }
+          $p = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 5
+          if ($p.HasExited -and $p.ExitCode -ne 0) { throw "App exited with $($p.ExitCode)" }
+          if (!$p.HasExited) { Stop-Process -Id $p.Id }
+          cmd /c Uninstall.bat
+          if (Test-Path $exe) { throw 'ZIP uninstall left application files behind' }
+          Pop-Location
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: release-out/windows/*
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**
+          generate_release_notes: true

@@ -1,0 +1,6 @@
+{
+  "name": "NOVA Launcher",
+  "description": "Cross-platform Minecraft Java Edition desktop launcher dashboard built with Tauri 2, React, TypeScript, and Rust — featuring live Mojang versions, Fabric/Forge/NeoForge/Quilt loaders, Modrinth mod & shader manager, FPS optimization, RAM allocation, live server browser, and official Microsoft auth workflow.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
